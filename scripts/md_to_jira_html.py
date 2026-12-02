@@ -39,12 +39,12 @@ _LINK = re.compile(r"\[([^\]]*)\]\(([^)\s]+)\)")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>")
 _BARE_URL = re.compile(r"(?<![\w\"'(=])https?://[^\s<>()\x00]+")
 _HARD_BREAK = re.compile(r"(?: {2,}|\\)\n")
-_EMPHASIS = (
-    (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), r"<strong>\1</strong>"),
-    (re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)"), r"<strong>\1</strong>"),
-    (re.compile(r"~~(?=\S)(.+?)(?<=\S)~~"), r"<s>\1</s>"),
-    (re.compile(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])"), r"<em>\1</em>"),
-    (re.compile(r"(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)"), r"<em>\1</em>"),
+_EMPHASIS = (  # re.S: hard-wrapped bodies split emphasis across lines
+    (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", re.S), r"<strong>\1</strong>"),
+    (re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", re.S), r"<strong>\1</strong>"),
+    (re.compile(r"~~(?=\S)(.+?)(?<=\S)~~", re.S), r"<s>\1</s>"),
+    (re.compile(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])", re.S), r"<em>\1</em>"),
+    (re.compile(r"(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)", re.S), r"<em>\1</em>"),
 )
 
 
@@ -72,11 +72,11 @@ def render_inline(text: str) -> str:
         slots.append(fragment)
         return f"\x00{len(slots) - 1}\x00"
 
-    text = _COMMENT.sub("", text)
     text = _CODE_SPAN.sub(
         lambda m: keep(f"<code>{html.escape(m[2].strip(' ') or m[2], quote=False)}</code>"),
         text,
     )
+    text = _COMMENT.sub("", text)  # after code spans, so `<!-- x -->` in code survives
     text = _BACKSLASH.sub(lambda m: keep(html.escape(m[1], quote=False)), text)
     text = _LINK.sub(lambda m: keep(_link(m[2], _format(m[1]))), text)
     text = _AUTOLINK.sub(lambda m: keep(_link(m[1], html.escape(m[1], quote=False))), text)
@@ -98,6 +98,7 @@ def render_inline(text: str) -> str:
 # --- blocks ---------------------------------------------------------------
 
 _LIST_ITEM = re.compile(r"^( *)([*+-]|\d{1,9}[.)])( +|$)(.*)$")
+_TASK_LIST_OPEN = '<ul data-type="task-list">'
 _TASK = re.compile(r"^\\?\[([ xX])\\?\](?: +|$)(.*)$", re.S)
 _HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 _FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})[ \t]*([^`\s]*)")
@@ -218,12 +219,28 @@ def _render_items(items: list[_Item]) -> str:
     for kind, run in groupby(items, key=lambda it: it.kind):
         run = list(run)
         if kind == "task":
-            out.append('<ul data-type="task-list">')
+            # A task list may hold only task items and nested task lists, so any
+            # other block under an item closes the list and the next item reopens it.
+            is_open = False
             for it in run:
+                if not is_open:
+                    out.append(_TASK_LIST_OPEN)
+                    is_open = True
                 box = '<input type="checkbox" checked>' if it.checked else '<input type="checkbox">'
                 out.append(f'<li data-type="task-item">{box} {render_inline(chr(10).join(it.text))}</li>')
-                out.extend(it.children)  # task items hold inline content only
-            out.append("</ul>")
+                for child in it.children:
+                    if child.startswith(_TASK_LIST_OPEN):
+                        if not is_open:
+                            out.append(_TASK_LIST_OPEN)
+                            is_open = True
+                        out.append(child)
+                    else:
+                        if is_open:
+                            out.append("</ul>")
+                            is_open = False
+                        out.append(child)
+            if is_open:
+                out.append("</ul>")
         else:
             if kind == "ordered":
                 start = run[0].number

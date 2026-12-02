@@ -164,3 +164,25 @@ def test_smoke_real_bodies(path):
     out = convert(md)
     outside_fences = re.sub(r"^```.*?^```", "", md, flags=re.M | re.S)
     assert out.count('data-type="task-item"') == len(TASK_LINE.findall(outside_fences))
+
+
+def test_comment_inside_code_span_is_kept():
+    assert render_inline("marker `<!-- work-issue:finish -->`") == (
+        "marker <code>&lt;!-- work-issue:finish --&gt;</code>"
+    )
+
+
+def test_emphasis_across_line_break():
+    assert render_inline("**a sub-issue is\nfeature-shaped** and *c\nd*") == (
+        "<strong>a sub-issue is\nfeature-shaped</strong> and <em>c\nd</em>"
+    )
+
+
+def test_block_under_task_item_closes_and_reopens_list():
+    assert convert("- [ ] task\n\n  second para\n- [x] next\n") == (
+        TL + item(False, "task") + "</ul><p>second para</p>" + TL + item(True, "next") + "</ul>"
+    )
+
+
+def test_plain_sublist_under_last_task_item_follows_the_list():
+    assert convert("- [ ] t\n  - b\n") == TL + item(False, "t") + "</ul><ul><li>b</li></ul>"
