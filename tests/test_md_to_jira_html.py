@@ -4,7 +4,7 @@ The Jira backend writes bodies that contain task lists as HTML (#191),
 because the Atlassian MCP's markdown converter only makes a real checkbox
 list when every item is plain text. These tests pin the conversion.
 """
-from md_to_jira_html import render_inline
+from md_to_jira_html import convert, render_inline
 
 
 def test_code_span_is_escaped_and_unmarked():
@@ -37,3 +37,55 @@ def test_intraword_underscore_is_literal():
 
 def test_raw_html_escaped_and_comment_dropped():
     assert render_inline("a <b>x</b> & y<!-- hidden -->") == "a &lt;b&gt;x&lt;/b&gt; &amp; y"
+
+
+TL = '<ul data-type="task-list">'
+
+
+def item(checked, body):
+    box = '<input type="checkbox" checked>' if checked else '<input type="checkbox">'
+    return f'<li data-type="task-item">{box} {body}</li>'
+
+
+def test_task_item_keeps_link_and_code():
+    md = "- [x] MP-6041 — PR [#2901](https://x/2901), fix `TestApiService`\n"
+    assert convert(md) == TL + item(
+        True,
+        'MP-6041 — PR <a href="https://x/2901">#2901</a>, fix <code>TestApiService</code>',
+    ) + "</ul>"
+
+
+def test_checked_follows_marker():
+    assert convert("- [ ] a\n- [X] b\n") == TL + item(False, "a") + item(True, "b") + "</ul>"
+
+
+def test_link_right_after_checkbox():
+    assert convert("- [ ] [#12](https://x/12) t\n") == TL + item(
+        False, '<a href="https://x/12">#12</a> t'
+    ) + "</ul>"
+
+
+def test_star_plus_and_escaped_markers_are_tasks():
+    assert convert("* [x] a\n+ [ ] b\n* \\[x\\] c\n") == (
+        TL + item(True, "a") + item(False, "b") + item(True, "c") + "</ul>"
+    )
+
+
+def test_mixed_list_splits_into_runs():
+    assert convert("- [ ] a\n- plain\n- [x] b\n") == (
+        TL + item(False, "a") + "</ul><ul><li>plain</li></ul>" + TL + item(True, "b") + "</ul>"
+    )
+
+
+def test_nested_task_list_goes_after_parent_item():
+    assert convert("- [ ] parent\n  - [x] child\n") == (
+        TL + item(False, "parent") + TL + item(True, "child") + "</ul></ul>"
+    )
+
+
+def test_bullets_ordered_and_paragraphs():
+    assert convert("para one\nline two\n\n3. a\n4. b\n\n- x\n  - y\n") == (
+        "<p>para one\nline two</p>"
+        '<ol start="3"><li>a</li><li>b</li></ol>'
+        "<ul><li>x<ul><li>y</li></ul></li></ul>"
+    )
