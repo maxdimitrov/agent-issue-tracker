@@ -24,9 +24,12 @@ Exit codes:
 from __future__ import annotations
 
 import html
+import argparse
 import re
+import sys
 from dataclasses import dataclass, field
 from itertools import groupby
+from typing import Sequence
 
 _TOKEN = re.compile(r"\x00(\d+)\x00")
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
@@ -96,6 +99,12 @@ def render_inline(text: str) -> str:
 
 _LIST_ITEM = re.compile(r"^( *)([*+-]|\d{1,9}[.)])( +|$)(.*)$")
 _TASK = re.compile(r"^\\?\[([ xX])\\?\](?: +|$)(.*)$", re.S)
+_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})[ \t]*([^`\s]*)")
+_HR = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+_QUOTE = re.compile(r"^ {0,3}> ?")
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
 
 
 def _indent(line: str) -> int:
@@ -104,7 +113,29 @@ def _indent(line: str) -> int:
 
 def _interrupts(line: str) -> bool:
     """True when `line` starts a new block (ends a paragraph or lazy text)."""
-    return bool(_LIST_ITEM.match(line))
+    return bool(
+        _LIST_ITEM.match(line)
+        or _HEADING.match(line)
+        or _FENCE.match(line)
+        or _HR.match(line)
+        or _QUOTE.match(line)
+        or line.lstrip().startswith("<!--")
+    )
+
+
+def _is_table(lines: list[str], i: int) -> bool:
+    return "|" in lines[i] and i + 1 < len(lines) and "-" in lines[i + 1] and bool(
+        _TABLE_SEP.match(lines[i + 1])
+    )
+
+
+def _cells(row: str) -> list[str]:
+    row = row.strip()
+    if row.startswith("|"):
+        row = row[1:]
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    return [c.strip() for c in _CELL_SPLIT.split(row)]
 
 
 def _next_nonblank(lines: list[str], i: int) -> int | None:
@@ -212,9 +243,56 @@ def _render_blocks(lines: list[str]) -> list[str]:
         line = lines[i]
         if not line.strip():
             i += 1
+        elif fence := _FENCE.match(line):
+            pad, ticks, lang = len(fence[1]), fence[2], fence[3]
+            close = re.compile(rf"^ {{0,3}}{re.escape(ticks[0])}{{{len(ticks)},}}[ \t]*$")
+            body: list[str] = []
+            i += 1
+            while i < len(lines) and not close.match(lines[i]):
+                body.append(lines[i][min(pad, _indent(lines[i])):])
+                i += 1
+            i += 1  # closing fence (or end of input)
+            cls = f' class="language-{html.escape(lang, quote=True)}"' if lang else ""
+            code = html.escape("\n".join(body) + "\n" if body else "", quote=False)
+            out.append(f"<pre><code{cls}>{code}</code></pre>")
+        elif line.lstrip().startswith("<!--"):
+            j = i
+            while j < len(lines) and "-->" not in lines[j]:
+                j += 1
+            if j == len(lines):  # unterminated: keep it as text
+                out.append(f"<p>{html.escape(line.strip(), quote=False)}</p>")
+                i += 1
+                continue
+            rest = lines[j].split("-->", 1)[1]
+            if rest.strip():
+                lines = lines[:j] + [rest] + lines[j + 1:]
+                i = j
+            else:
+                i = j + 1
+        elif heading := _HEADING.match(line):
+            level = len(heading[1])
+            out.append(f"<h{level}>{render_inline((heading[2] or '').strip())}</h{level}>")
+            i += 1
+        elif _HR.match(line):
+            out.append("<hr>")
+            i += 1
+        elif _QUOTE.match(line):
+            quoted: list[str] = []
+            while i < len(lines) and _QUOTE.match(lines[i]):
+                quoted.append(_QUOTE.sub("", lines[i], count=1))
+                i += 1
+            out.append(f"<blockquote>{''.join(_render_blocks(quoted))}</blockquote>")
         elif _LIST_ITEM.match(line):
             block, i = _parse_list(lines, i)
             out.append(block)
+        elif _is_table(lines, i):
+            head = "".join(f"<th>{render_inline(c)}</th>" for c in _cells(line))
+            rows = [f"<tr>{head}</tr>"]
+            i += 2
+            while i < len(lines) and lines[i].strip() and "|" in lines[i]:
+                rows.append("<tr>" + "".join(f"<td>{render_inline(c)}</td>" for c in _cells(lines[i])) + "</tr>")
+                i += 1
+            out.append(f"<table>{''.join(rows)}</table>")
         else:
             para = [line.lstrip()]
             i += 1
@@ -227,4 +305,18 @@ def _render_blocks(lines: list[str]) -> list[str]:
 
 def convert(markdown: str) -> str:
     """Convert a whole Markdown body to a Jira HTML fragment."""
-    return "".join(_render_blocks(markdown.split("\n")))
+    text = markdown.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+    return "".join(_render_blocks(text.split("\n")))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Convert Markdown on stdin to a Jira HTML fragment on stdout."
+    )
+    parser.parse_args(argv)  # no options; unknown args exit 2
+    sys.stdout.write(convert(sys.stdin.read()) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

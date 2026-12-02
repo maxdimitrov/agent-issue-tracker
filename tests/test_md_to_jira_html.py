@@ -4,7 +4,13 @@ The Jira backend writes bodies that contain task lists as HTML (#191),
 because the Atlassian MCP's markdown converter only makes a real checkbox
 list when every item is plain text. These tests pin the conversion.
 """
+import re
+import subprocess
+import sys
+
+import pytest
 from md_to_jira_html import convert, render_inline
+from shell_helpers import REPO_ROOT
 
 
 def test_code_span_is_escaped_and_unmarked():
@@ -89,3 +95,72 @@ def test_bullets_ordered_and_paragraphs():
         '<ol start="3"><li>a</li><li>b</li></ol>'
         "<ul><li>x<ul><li>y</li></ul></li></ul>"
     )
+
+
+def test_headings_and_hash_ref_paragraph():
+    assert convert("## Status block\n\n#191 is related\n") == (
+        "<h2>Status block</h2><p>#191 is related</p>"
+    )
+
+
+def test_code_fence_untouched():
+    md = "```bash\n- [x] not a task <b>\n```\n"
+    assert convert(md) == (
+        '<pre><code class="language-bash">- [x] not a task &lt;b&gt;\n</code></pre>'
+    )
+
+
+def test_table():
+    md = "| a | b |\n|---|---|\n| `x` | [l](https://u) |\n"
+    assert convert(md) == (
+        "<table><tr><th>a</th><th>b</th></tr>"
+        '<tr><td><code>x</code></td><td><a href="https://u">l</a></td></tr></table>'
+    )
+
+
+def test_blockquote_and_hr():
+    assert convert("> note **x**\n\n---\n") == (
+        "<blockquote><p>note <strong>x</strong></p></blockquote><hr>"
+    )
+
+
+def test_crlf_same_as_lf():
+    md = "## H\n\n- [x] a `b`\n"
+    assert convert(md.replace("\n", "\r\n")) == convert(md)
+
+
+def test_block_comment_dropped():
+    assert convert("<!-- marker -->\n\ntext\n") == "<p>text</p>"
+
+
+def test_cli_round_trip():
+    out = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "md_to_jira_html.py")],
+        input="- [ ] a\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out.strip() == convert("- [ ] a\n")
+
+
+def test_cli_rejects_unknown_args():
+    r = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "md_to_jira_html.py"), "--nope"],
+        input="", capture_output=True, text=True,
+    )
+    assert r.returncode == 2
+
+
+TASK_LINE = re.compile(r"^\s*[*+-] \\?\[[ xX]\\?\] ", re.M)
+BODIES = sorted((REPO_ROOT / "templates").glob("*.md")) + sorted(
+    (REPO_ROOT / "tests" / "fixtures" / "drift").glob("*.md")
+)
+
+
+@pytest.mark.parametrize("path", BODIES, ids=lambda p: p.name)
+def test_smoke_real_bodies(path):
+    md = path.read_text()
+    out = convert(md)
+    outside_fences = re.sub(r"^```.*?^```", "", md, flags=re.M | re.S)
+    assert out.count('data-type="task-item"') == len(TASK_LINE.findall(outside_fences))
