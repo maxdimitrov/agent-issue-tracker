@@ -14,19 +14,19 @@ If `/tracker-doctor`'s Phase 2 step 1 reports the Atlassian MCP missing from the
 
 | Operation | MCP tool | Notes |
 |---|---|---|
-| Create | `createJiraIssue` | top-level: `cloudId`, `projectKey`, `issueTypeName`, `summary`, `description` (markdown), `parent`?; `labels` / `priority` / area-component / custom fields go in the `additional_fields` object — a top-level `labels` arg silently no-ops |
+| Create | `createJiraIssue` | top-level: `cloudId`, `projectKey`, `issueTypeName`, `summary`, `description` (markdown, or HTML when the body has a task list — see `create_issue`), `parent`?; `labels` / `priority` / area-component / custom fields go in the `additional_fields` object — a top-level `labels` arg silently no-ops |
 | Add label | `editJiraIssue` | set `fields.labels` (read-modify-write — fetch current labels first) |
 | Sub-issue link | `editJiraIssue` | set `fields.parent.key` (modern Cloud) or `customfield_10014` (classic Epic Link); branch on `jira.parent_link_style` |
 | List open | `searchJiraIssuesUsingJql` | JQL: `project = <key> AND statusCategory != Done` plus optional `issuetype` / `labels` filters |
 | View | `getJiraIssue` | returns `{key, summary, description, status, labels, components, parent}` |
-| Edit body | `editJiraIssue` | set `fields.description` to markdown string; MCP translates to ADF |
+| Edit body | `editJiraIssue` | set `fields.description` to markdown string (MCP translates to ADF), or HTML when the body has a task list — see `create_issue` |
 | Read comments | `getJiraIssue` | request `fields: ["comment"]`; unwrap `fields.comment.comments[]` |
 | Upsert comment | `addCommentToJiraIssue` | with `commentId` set, updates; without it, creates |
 | Close | `transitionJiraIssue` | `transition: {id}` — numeric id resolved via `getTransitionsForJiraIssue` (ids are workflow-scoped, not global); no `comment` param — post a reason via `addCommentToJiraIssue({commentBody})` |
 
 Tool names and call shapes verified live against the Atlassian Remote MCP (project MP, 2026-06-03). Transition ids are **workflow-scoped**, not global — the numeric id for a given transition name differs between workflows (e.g. the Story/Sub-task/Bug workflow vs the Epic workflow), so resolve them per-issue via `getTransitionsForJiraIssue` rather than hardcoding any numeric id. (Illustrative datum from that run: id `131` = "In Code Review" in MP's Story/Sub-task/Bug workflow — an example of *why* ids must be resolved at runtime, not a value to reuse; re-verified byte-identical 2026-07-28, #109 read-only pass.)
 
-**`contentFormat` / `responseContentFormat` (present in the 2026-07 MCP revision):** the content-bearing tools (`createJiraIssue`, `editJiraIssue`, `addCommentToJiraIssue`, `getJiraIssue`, `searchJiraIssuesUsingJql`) now expose explicit format params (`"markdown"` | `"adf"`), and their schemas say defaults "vary by tool when omitted". Dispatches SHOULD pin them — `contentFormat: "markdown"` on writes, `responseContentFormat: "markdown"` on reads — so invariant 1 (the plugin never emits or parses ADF) holds by construction rather than by per-tool default. Observed live 2026-07-28: omitted-default reads (`getJiraIssue` description and comment bodies) return markdown. The write-side params are schema-verified only, pending #109's live write pass.
+**`contentFormat` / `responseContentFormat` (present in the 2026-07 MCP revision):** the content-bearing tools (`createJiraIssue`, `editJiraIssue`, `addCommentToJiraIssue`, `getJiraIssue`, `searchJiraIssuesUsingJql`) now expose explicit format params (`"markdown"` | `"adf"`; `editJiraIssue` and `createJiraIssue` also accept `"html"`), and their schemas say defaults "vary by tool when omitted". Dispatches SHOULD pin them — `contentFormat: "markdown"` on writes (except bodies with task lists, which go as `contentFormat: "html"` — see "Bodies with task lists → HTML" under `create_issue`), `responseContentFormat: "markdown"` on reads — so invariant 1 (the plugin never emits or parses ADF) holds by construction rather than by per-tool default. Observed live 2026-07-28: omitted-default reads (`getJiraIssue` description and comment bodies) return markdown. The write-side params are schema-verified only, pending #109's live write pass.
 
 ---
 
@@ -42,7 +42,8 @@ createJiraIssue({
   projectKey: <jira.project>,
   summary: <title>,
   issueTypeName: <jira.issue_types.<type>>,
-  description: <body — markdown; MCP translates to ADF>,
+  description: <body — markdown; MCP translates to ADF>,   # HTML instead when the body has a task list (below)
+  contentFormat: "markdown",                                # "html" with an HTML description
   parent: <optional, for sub-issues created at file-time>,
   additional_fields: { labels: <labels[]>, components: <derived from area + area_field — see below> }
 })
@@ -51,13 +52,27 @@ createJiraIssue({
 **Field mapping:**
 - `type` → `issueTypeName` via the consumer's `jira.issue_types.<type>` mapping
 - `title` → `summary`
-- `body` → `description` (markdown; MCP handles ADF translation)
+- `body` → `description` (markdown; MCP handles ADF translation — except bodies with task lists, below)
 - `labels` → `additional_fields.labels[]` — a top-level `labels` arg silently no-ops, so labels MUST go inside the `additional_fields` object
 - `area` → `additional_fields.components[].name` if `jira.area_field: components`, else appended to `additional_fields.labels[]` if `area_field: labels`
 - `subsystem` → inline in `description` body (Locus block) — same convention as the GitHub backend
 - `parent` → `parent.key` at create time when the operation supplies one (Cloud's unified parent works at creation for Sub-task types; for Story → Epic linkage use `link_sub_issue` post-create per the consumer's `jira.parent_link_style`)
 
 Returns the Jira issue key (e.g. `TRADE-42`); the skill captures this as the ref.
+
+**Bodies with task lists → HTML.** The MCP's markdown converter stores a task list as real Jira checkboxes (an ADF `taskList`) only when every item is plain text. A link or inline code in an item turns the list into ordinary bullets with literal `[x]` text, which reads back escaped as `* \[x\] …` (observed 2026-11-30, #191). So when a body has a `- [ ]` / `- [x]` line outside a code fence, convert it and write HTML instead:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/md_to_jira_html.py" < body.md
+```
+
+Pass the script's stdout as `description` with `contentFormat: "html"`. The skill still hands the backend markdown; the conversion happens here, at write time. Bodies without a task list keep the pinned markdown write. If `python3` is missing or the script exits non-zero, write the markdown as before and emit:
+
+```
+WARN: md_to_jira_html unavailable — task lists may render as literal [x] bullets
+```
+
+Reads are unchanged: `view_issue` still reads markdown, and a body written as HTML reads back with real `- [ ]` / `- [x]` lines. Comments (`upsert_comment`) always stay markdown — the machine-block marker is an HTML comment, which an HTML write would drop.
 
 **Body format — GitHub-Flavored Markdown ONLY, never Jira wiki markup.** The Atlassian Cloud MCP's `description` field is Markdown→ADF: it expects GitHub-Flavored Markdown and passes Jira **wiki-markup** tokens through as *literal text* (no API error — the issue just renders garbled). Do NOT reach for wiki markup even though "Jira" primes it. Token substitutions:
 
@@ -201,13 +216,14 @@ current = getJiraIssue({cloudId, issueIdOrKey: <ref>}).fields.description
 editJiraIssue({
   cloudId,
   issueIdOrKey: <ref>,
-  fields: {description: <new_markdown>}
+  fields: {description: <new_markdown>},
+  contentFormat: "markdown"   # or "html" — see "Bodies with task lists → HTML" under create_issue
 })
 ```
 
 **Destructive whole-body replace.** The `description` field is overwritten in one call; there is no append-only API on the MCP. Read-modify-write is the canonical pattern: `getJiraIssue` to fetch current description → modify in memory → `editJiraIssue` to write the full body back. Same shape as GitHub's `gh issue view --json body` → modify → `gh issue edit --body-file`. Cross-backend invariant #2 documented once across both backends.
 
-**Write real checkboxes.** Apply `view_issue`'s escaped-checkbox normalization to the fetched description before modifying it. Writing an escaped `* \[ \]` line back re-stores the literal brackets, so the line never becomes a checkbox; normalizing first converts every such line on the issue's next edit.
+**Write real checkboxes.** Apply `view_issue`'s escaped-checkbox normalization to the fetched description before modifying it. Writing an escaped `* \[ \]` line back re-stores the literal brackets, so the line never becomes a checkbox. Normalizing first, then writing through the HTML path ("Bodies with task lists → HTML" under `create_issue`), converts every such line into a real checkbox on the issue's next edit — whatever the items contain.
 
 ---
 
@@ -264,9 +280,9 @@ addCommentToJiraIssue({cloudId, issueIdOrKey: <ref>, commentBody: <reason>})
 
 ## Cross-backend invariants — how Jira satisfies them
 
-1. **Body format is markdown** — the Atlassian Remote MCP's `createJiraIssue` and `editJiraIssue` tools accept markdown `description` strings and translate to ADF (Atlassian Document Format) internally. The plugin NEVER emits or parses ADF; `getJiraIssue` returns ADF that the MCP translates back to markdown for the plugin. Translation is lossless for the agent-prompt body shapes the plugin uses (headings, lists, code fences, tables, links, bold/italic), with one **bullet normalization to be aware of: a leading `-` unordered-list bullet is rewritten to `*` on the markdown→ADF→markdown round-trip** (e.g. a Status-block line written `- **Phase:** …` reads back as `* **Phase:** …`; the bold labels and values are byte-identical — only the bullet glyph flips). Task-list lines (`- [ ]` / `- [x]`) are **exempt**: the MCP stores them as real Jira checkboxes (an ADF `taskList`; verified live 2026-09-29 for single- and multi-item lists) and reads them back as `- [ ]` / `- [x]`. This is why `/resume-initiative` matches Status-block lines on the bold field label rather than a literal `- ` bullet (see `skills/initiative-tracking/SKILL.md` "Status block — exact field spec"). If a future Atlassian Remote MCP version stops doing this translation, the plugin would need an ADF library — that would be a backward-incompatible plugin change, worth a major version bump. Today this constraint is on Atlassian, not the plugin.
+1. **Body format is markdown** — the Atlassian Remote MCP's `createJiraIssue` and `editJiraIssue` tools accept markdown `description` strings and translate to ADF (Atlassian Document Format) internally. The plugin NEVER emits or parses ADF; `getJiraIssue` returns ADF that the MCP translates back to markdown for the plugin. Translation is lossless for the agent-prompt body shapes the plugin uses (headings, lists, code fences, tables, links, bold/italic), with one **bullet normalization to be aware of: a leading `-` unordered-list bullet is rewritten to `*` on the markdown→ADF→markdown round-trip** (e.g. a Status-block line written `- **Phase:** …` reads back as `* **Phase:** …`; the bold labels and values are byte-identical — only the bullet glyph flips). Task-list lines (`- [ ]` / `- [x]`) read back as `- [ ]` / `- [x]` when they are stored as real Jira checkboxes (an ADF `taskList`). A markdown write stores them that way only when every item in the list is plain text; a link or inline code in an item demotes the list to bullets with literal brackets (observed 2026-11-30, #191). So bodies with task lists are written as HTML (`create_issue`, "Bodies with task lists → HTML"); the plugin still never emits ADF. This is why `/resume-initiative` matches Status-block lines on the bold field label rather than a literal `- ` bullet (see `skills/initiative-tracking/SKILL.md` "Status block — exact field spec"). If a future Atlassian Remote MCP version stops doing this translation, the plugin would need an ADF library — that would be a backward-incompatible plugin change, worth a major version bump. Today this constraint is on Atlassian, not the plugin.
 
-   **Escaped legacy checkboxes:** descriptions written by earlier MCP revisions stored task-list lines as ordinary bullets with literal brackets. Jira shows those as a bullet followed by `[ ]`, and they read back escaped, as `* \[ \] <text>` / `* \[x\] <text>`. That form does not heal by itself: a read-modify-write that writes it back verbatim re-stores the literal brackets, and the legacy `## Children` mirror grammar (`- [ ] <ref> — <title>`) does not match it, so `/resume-initiative` would skip those children. `view_issue` therefore normalizes those lines to `- [ ]` / `- [x]` on read, and `edit_body` writes from the normalized body, which converts them into real checkboxes on the issue's next edit.
+   **Escaped legacy checkboxes:** descriptions written by earlier MCP revisions stored task-list lines as ordinary bullets with literal brackets. Jira shows those as a bullet followed by `[ ]`, and they read back escaped, as `* \[ \] <text>` / `* \[x\] <text>`. That form does not heal by itself: a read-modify-write that writes it back verbatim re-stores the literal brackets, and the legacy `## Children` mirror grammar (`- [ ] <ref> — <title>`) does not match it, so `/resume-initiative` would skip those children. `view_issue` therefore normalizes those lines to `- [ ]` / `- [x]` on read, and `edit_body` writes the normalized body through the HTML path, so they become real checkboxes on the issue's next edit.
 2. **Whole-body edits are destructive** — `editJiraIssue` replaces the `fields.description` value in one call; there is no append-only API. Plugin pattern: `getJiraIssue` → modify in memory → `editJiraIssue`. Same shape as GitHub's `gh issue view --json body` → modify → `gh issue edit --body-file`. The Status-block-update path in `initiative-tracking` uses exactly this read-modify-write shape on both backends.
 3. **Sub-issue linkage** — Jira Cloud's modern unified `parent` field (set via `editJiraIssue` on the child) is the recommended path. The classic Epic Link customfield (`customfield_10014` by convention) is a per-project fallback for older Jira projects that pre-date the unified parent field. Branched by `jira.parent_link_style` in `.claude/issue-tracker.yaml` — `native` (recommended) vs `epic_link` (classic compatibility).
 4. **Issue refs are opaque** — Jira refs are `<PROJECT>-<N>` (e.g. `TRADE-42`). Skills treat refs as opaque strings; only this backend module knows the syntax. The plugin's `commands/resume-initiative.md` accepts both `#N` (GitHub) and `<PROJECT>-<N>` (Jira) in the Status block's `Next up:` line per `skills/initiative-tracking/SKILL.md`.

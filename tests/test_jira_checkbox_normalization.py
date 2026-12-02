@@ -78,3 +78,15 @@ def test_code_fence_content_is_left_alone():
 def test_normalization_is_idempotent():
     once = normalize(body())
     assert normalize(once) == once
+
+
+def test_jira_doc_routes_task_list_bodies_through_html():
+    doc = JIRA_DOC.read_text()
+    assert 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/md_to_jira_html.py"' in doc
+    assert 'contentFormat: "html"' in doc
+
+
+def test_jira_doc_drops_false_checkbox_claims():
+    doc = JIRA_DOC.read_text()
+    assert "verified live 2026-09-29 for single- and multi-item lists" not in doc
+    assert "converts them into real checkboxes on the issue's next edit" not in doc
