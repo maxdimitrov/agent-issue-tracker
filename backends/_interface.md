@@ -158,7 +158,7 @@ Eleven operations. Inputs are tracker-agnostic field names; the backend module t
 
 Every backend module MUST satisfy these. They are not negotiable.
 
-1. **Body format is markdown.** GitHub renders markdown bodies natively; Jira accepts markdown via the Atlassian Remote MCP's ADF-translation layer. Skills produce markdown only — never ADF, never wiki markup, never HTML.
+1. **Body format is markdown.** GitHub renders markdown bodies natively; Jira accepts markdown via the Atlassian Remote MCP's ADF-translation layer. Skills produce markdown only — never ADF, never wiki markup, never HTML. A backend may convert that markdown to its tracker's native write format internally (the Jira backend writes bodies containing task lists as HTML).
 
 2. **Whole-body edits are destructive.** Both trackers' description fields are replaced entirely on edit. The skill reads the current body, modifies it in memory, then writes back. There is no append-only API. The same rule applies to `upsert_comment` — comments are replaced whole.
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Jira task lists with links or inline code now store as real checkboxes.**
+  The Atlassian MCP's markdown converter makes a checkbox list only when every
+  item is plain text; any link or code span left bullets with literal `[x]`.
+  The Jira backend now writes bodies that contain a task list as HTML, via the
+  new stdlib-only `scripts/md_to_jira_html.py`. Skills still write markdown,
+  and reads and comments are unchanged. This corrects 1.11.1's claim that an
+  affected issue "gets real checkboxes on its next edit", which held only for
+  plain-text items (#191).
+
 ## [1.14.0] - 2026-11-17
 
 ### Added
