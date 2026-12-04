@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.1] - 2026-12-04
+
 ### Fixed
 
 - **Jira task lists with links or inline code now store as real checkboxes.**
@@ -17,6 +19,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and reads and comments are unchanged. This corrects 1.11.1's claim that an
   affected issue "gets real checkboxes on its next edit", which held only for
   plain-text items (#191).
+
+### Release-gate smokes
+
+Per `CONTRIBUTING.md` "Release process". This release changes only the Jira
+backend's body-write path (`create_issue` / `edit_body`) and adds
+`scripts/md_to_jira_html.py`. No tag is pushed for 1.14.1: 1.13.0's PARTIAL
+smokes 3, 9 and 10 still block tagging (the last tag is v1.12.0), so 1.14.1
+ships as a version bump on `main`, as 1.13.0 and 1.14.0 did.
+
+- **1, 3, 4, 8-10 — CARRIED FORWARD from 1.14.0**, with its PARTIAL and
+  PENDING items still open. None of them touches the Jira write path.
+- **2. Jira backend smoke — PARTIAL.** The `edit_body` HTML path was verified
+  live on 2026-12-02 against a legacy epic index in a work Jira project: its
+  38-item body (task lists with PR links and code spans) was converted with
+  the script, written with `contentFormat: "html"`, and read back as markdown
+  with every task line a real `- [ ]` / `- [x]` and the rest of the body
+  unchanged. The five-issue `create_issue` flow was not re-run (it would
+  file throwaway issues in a work project).
+- **5. `/resume-initiative`, legacy shape — PARTIAL.** The same converted
+  legacy index read back with its `## Status block` bold labels and
+  `## Children` mirror lines (`- [x] <ref> — <title> — PR [#N](url)`) in the
+  grammar the legacy reader parses. The evergreen shape is untouched and is
+  carried forward.
 
 ## [1.14.0] - 2026-11-17
 
