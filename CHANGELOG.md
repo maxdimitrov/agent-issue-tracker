@@ -42,6 +42,19 @@ ships as a version bump on `main`, as 1.13.0 and 1.14.0 did.
   `## Children` mirror lines (`- [x] <ref> — <title> — PR [#N](url)`) in the
   grammar the legacy reader parses. The evergreen shape is untouched and is
   carried forward.
+- **6. Install path — PASS (isolated config dir, release branch).** Bare
+  `CLAUDE_CONFIG_DIR`: `claude plugin marketplace add
+  https://github.com/outdoorsy/agent-issue-tracker.git#chore/release-1.14.1`
+  and `claude plugin install agent-issue-tracker` both exit 0;
+  `installed_plugins.json` records **1.14.1** at e25e5e5, and the installed
+  `scripts/md_to_jira_html.py` converts a task item with a link and a code
+  span into a checked task item.
+- **7. Plugin loads enabled post-install — PASS for the CLI checks.** As in
+  1.14.0, it showed `failed to load` until the `superpowers` dependency was
+  installed from `claude-plugins-official`; then `claude plugin list` shows
+  `enabled` at 1.14.1 and `claude plugin details` inventories Skills (19) and
+  Hooks (2): SessionStart and Stop. PENDING as before (interactive session):
+  the slash commands resolving in a fresh session opened on the install.
 
 ## [1.14.0] - 2026-11-17
 
