@@ -7,7 +7,7 @@ profile: plugin
 github_repo: maxdimitrov/agent-issue-tracker
 default_branch: main
 paths:
-  repo: "F:/Claude/Projects/agent-issue-tracker"
+  repo: "~/Projects/agent-issue-tracker"
 # ait_project_key of the primary checkout (tests/test_project_key_parity.py).
 ait_project_keys:
   - agent-issue-tracker-a0b7e7d6
